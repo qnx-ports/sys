@@ -24,9 +24,15 @@ if [[ "$GOOS" = "linux" ]] && [[ "$GOLANG_SYS_BUILD" != "docker" ]]; then
 fi
 
 if [[ "$GOOS" = "aix" ]]; then
-	CC=${CC:-gcc}
+	export CC=${CC:-gcc}
+elif [[ "$GOOS" = "qnx" ]]; then
+	if [[ "$GOARCH" = "arm64" ]]; then
+		export CC=${CC:-ntoaarch64-gcc}
+	else
+		export CC=${CC:-ntox86_64-gcc}
+	fi
 else
-	CC=${CC:-cc}
+	export CC=${CC:-cc}
 fi
 
 if [[ "$GOOS" = "solaris" ]]; then
@@ -34,7 +40,11 @@ if [[ "$GOOS" = "solaris" ]]; then
 	export PATH=/usr/gnu/bin:$PATH
 fi
 
-uname=$(uname)
+if [ -z "$GOOS" ]; then
+	uname=$(uname)
+else
+	uname=${GOOS}
+fi
 
 includes_AIX='
 #include <net/if.h>
@@ -45,6 +55,7 @@ includes_AIX='
 #include <sys/mman.h>
 #include <sys/poll.h>
 #include <sys/select.h>
+#include <sys/signal.h>
 #include <sys/termio.h>
 #include <termios.h>
 #include <fcntl.h>
@@ -66,6 +77,7 @@ includes_Darwin='
 #include <sys/event.h>
 #include <sys/ptrace.h>
 #include <sys/select.h>
+#include <sys/signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -94,6 +106,7 @@ includes_DragonFly='
 #include <sys/types.h>
 #include <sys/event.h>
 #include <sys/select.h>
+#include <sys/signal.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/stat.h>
@@ -121,6 +134,7 @@ includes_FreeBSD='
 #include <sys/event.h>
 #include <sys/sched.h>
 #include <sys/select.h>
+#include <sys/signal.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/sockio.h>
@@ -210,6 +224,7 @@ struct ltchars {
 #include <sys/types.h>
 #include <sys/time.h>
 #include <sys/select.h>
+#include <sys/signal.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/timerfd.h>
@@ -368,6 +383,7 @@ includes_NetBSD='
 #include <sys/mount.h>
 #include <sys/sched.h>
 #include <sys/select.h>
+#include <sys/signal.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/sysctl.h>
@@ -396,6 +412,7 @@ includes_OpenBSD='
 #include <sys/mount.h>
 #include <sys/select.h>
 #include <sys/sched.h>
+#include <sys/signal.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/stat.h>
@@ -433,6 +450,7 @@ includes_SunOS='
 #include <limits.h>
 #include <sys/types.h>
 #include <sys/select.h>
+#include <sys/signal.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/stat.h>
@@ -453,6 +471,17 @@ includes_SunOS='
 #include <termios.h>
 '
 
+includes_qnx='
+#include <sys/mman.h>
+#include <sys/neutrino.h>
+#include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <sys/sockio.h>
+#include <net/if.h>
+#include <poll.h>
+#include <sys/select.h>
+#include <termios.h>
+'
 
 includes='
 #include <sys/types.h>
@@ -465,7 +494,6 @@ includes='
 #include <netinet/ip6.h>
 #include <netinet/tcp.h>
 #include <errno.h>
-#include <sys/signal.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <time.h>
@@ -477,7 +505,7 @@ ccflags="$@"
 	echo package unix
 	echo
 	echo '/*'
-	indirect="includes_$(uname)"
+	indirect="includes_${uname}"
 	echo "${!indirect} $includes"
 	echo '*/'
 	echo 'import "C"'
@@ -537,6 +565,9 @@ ccflags="$@"
 		$2 ~ /^(DT|EI|ELF|EV|NN|NT|PF|SHF|SHN|SHT|STB|STT|VER)_/ ||
 		$2 ~ /^O?XTABS$/ ||
 		$2 ~ /^TC[IO](ON|OFF)$/ ||
+		$2 ~ /^TC(IOFLUSH|IFLUSH|OFLUSH|SANOW|SADRAIN|SAFLUSH)$/ ||
+		$2 ~ /^POLL(IN|PRI|OUT|ERR|HUP|NVAL|WRNORM|RDNORM|RDBAND|WRBAND)$/ ||
+		$2 == "FD_SETSIZE" ||
 		$2 ~ /^IN_/ ||
 		$2 ~ /^KCM/ ||
 		$2 ~ /^LANDLOCK_/ ||
@@ -666,6 +697,16 @@ ccflags="$@"
 	echo ')'
 ) >_const.go
 
+if [[ "$GOOS" = "qnx" ]]; then
+	# The legacy termio(7)/sgtty(7) compatibility ioctls take struct
+	# types whose headers conflict with <termios.h> on QNX; they are
+	# un-evaluable here, and cgo -godefs discards the whole run if any
+	# constant fails, so drop them before godefs. (QNX user code uses
+	# the termios-based TCGETS/TCSETS family instead.)
+	grep -vE ' = C\.TC[GS]ETA[WAF]*$| = C\.TIOC(GET[CP]|SET[NCP]|GLTC|SLTC)$| = C\.SIOC(GETSGCNT|GETVIFCNT)$' _const.go >_const.qnx &&
+		mv _const.qnx _const.go
+fi
+
 # Pull out the error names for later.
 errors=$(
 	echo '#include <errno.h>' | $CC -x c - -E -dM $ccflags |
@@ -684,6 +725,7 @@ signals=$(
 # Again, writing regexps to a file.
 echo '#include <errno.h>' | $CC -x c - -E -dM $ccflags |
 	awk '$1=="#define" && $2 ~ /^E[A-Z0-9_]+$/ { print "^\t" $2 "[ \t]*=" }' |
+	grep -E -v '(ENOERROR|EKCALLRESTART)' |
 	sort >_error.grep
 echo '#include <signal.h>' | $CC -x c - -E -dM $ccflags |
 	awk '$1=="#define" && $2 ~ /^SIG[A-Z0-9]+$/ { print "^\t" $2 "[ \t]*=" }' |
@@ -811,4 +853,39 @@ main(void)
 '
 ) >_errors.c
 
-$CC $ccflags -o _errors _errors.c && $GORUN ./_errors && rm -f _errors.c _errors _const.go _error.grep _signal.grep _error.out
+if [[ "$GOOS" = "qnx" ]]; then
+	# We can't cross-compile the QNX source for Linux to get error
+	# codes and we can't run the compiler self-hosted, so we need to
+	# pull the error strings from the source code without a compile
+	echo ""
+	echo "// Error table";
+	echo "var errorList = [...]struct {";
+	echo "	num  syscall.Errno";
+	echo "	name string";
+	echo "	desc string";
+	echo "} {"
+
+	cat $QNX_TARGET/usr/include/errno.h |
+		awk '/ENOERROR/ { next }
+			 /EKCALLRESTART/ { next }
+			 /^#define E/ { if (match($0,/#define (E[A-Z0-9]+) +([0-9]+).*\/\* *(([[:space:]]*[^[:space:]]+)+)[[:space:]]*\*\//,m)) print sprintf("	{ %s, \"%s\", \"%s\" },", m[2], m[1], m[3])}'
+
+	echo "}"
+	echo ""
+	echo "// Signal table"
+	echo "var signalList = [...]struct {";
+	echo "	num  syscall.Signal";
+	echo "	name string";
+	echo "	desc string";
+	echo "} {"
+
+	cat $QNX_TARGET/usr/include/signal.h |
+		awk '/SIGIOT/ { next }
+			 /SIGDEADLK/ { next }
+			 /^#define SIG/ { if (match($0,/#define (SIG[A-Z0-9]+) +([0-9]+).*\/\* *(([[:space:]]*[^[:space:]]+)+)[[:space:]]*\*\//,m)) print sprintf("	{%s, \"%s\", \"%s\"},", m[2], m[1], m[3])}'
+
+	echo "}"
+	rm -f _errors.c _errors _const.go _error.grep _signal.grep _error.out
+else
+	$CC $ccflags -o _errors _errors.c && $GORUN ./_errors && rm -f _errors.c _errors _const.go _error.grep _signal.grep _error.out
+fi

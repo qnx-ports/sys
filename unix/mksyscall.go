@@ -45,6 +45,11 @@ var (
 	filename  = flag.String("output", "", "output file name (standard output if omitted)")
 
 	libcPath = "libc.so"
+
+	// qnxLibsocketFn holds the libc function names QNX provides from
+	// libsocket.so.4 rather than libc.so.6 (filled in main for
+	// GOOS_TARGET=qnx); their generated trampolines import from there.
+	qnxLibsocketFn = map[string]bool{}
 )
 
 var (
@@ -136,6 +141,26 @@ func main() {
 	if goos == "darwin" {
 		libcPath = "/usr/lib/libSystem.B.dylib"
 		*libc = true
+	}
+
+	if goos == "qnx" {
+		// QNX Neutrino installs its C library under the SONAME libc.so.6,
+		// but the socket(2) family and sysctl(3) live in the separate
+		// shared object libsocket.so.4. Their trampolines must import
+		// from libsocket.so.4 so the loader records the dependency (the
+		// QNX loader resolves every process import eagerly at exec).
+		// Same symbol table as the Go runtime library's QNX port
+		// (src/syscall/mksyscall.pl), extended with sysctl, which x/sys
+		// keeps as a live import.
+		libcPath = "libc.so.6"
+		for _, fn := range []string{
+			"accept", "accept4", "bind", "connect", "getpeername",
+			"getsockname", "getsockopt", "listen", "recvfrom", "recvmsg",
+			"sendmsg", "sendto", "setsockopt", "shutdown", "socket",
+			"socketpair", "sysctl",
+		} {
+			qnxLibsocketFn[fn] = true
+		}
 	}
 
 	trampolines := map[string]bool{}
@@ -385,7 +410,11 @@ func main() {
 				text += fmt.Sprintf("var libc_%s_trampoline_addr uintptr\n\n", libcFn)
 				// Assembly trampoline calls the libc_* function, which this magic
 				// redirects to use the function from libSystem.
-				text += fmt.Sprintf("//go:cgo_import_dynamic libc_%s %s %q\n", libcFn, libcFn, libcPath)
+				importPath := libcPath
+				if qnxLibsocketFn[libcFn] {
+					importPath = "libsocket.so.4"
+				}
+				text += fmt.Sprintf("//go:cgo_import_dynamic libc_%s %s %q\n", libcFn, libcFn, importPath)
 				text += "\n"
 			}
 		}

@@ -208,9 +208,27 @@ solaris_amd64)
 	mktypes="GOARCH=$GOARCH go tool cgo -godefs"
 	;;
 illumos_amd64)
-        mksyscall="go run mksyscall_solaris.go"
+	mksyscall="go run mksyscall_solaris.go"
 	mkerrors=
 	mksysnum=
+	mktypes="GOARCH=$GOARCH go tool cgo -godefs"
+	;;
+qnx_amd64)
+	mkasm="go run mkasm.go"
+	mkerrors="$mkerrors -m64"
+	# QNX talks to the kernel through libc only; -openbsd selects the
+	# libc-trampoline output shape (see mksyscall.go), and GOOS_TARGET=qnx
+	# makes mksyscall emit the libc.so.6 / libsocket.so.4 import split.
+	# No mksysctl: QNX has no BSD sysctl facility, the Sysctl* family is
+	# gated to ENOSYS in syscall_qnx.go.
+	mksyscall="GOOS_TARGET=qnx go run mksyscall.go -openbsd -libc"
+	mktypes="GOARCH=$GOARCH go tool cgo -godefs"
+	;;
+qnx_arm64)
+	mkasm="go run mkasm.go"
+	# ntoaarch64-gcc rejects -m64 (arm64 is 64-bit by definition)
+	mkerrors="$mkerrors"
+	mksyscall="GOOS_TARGET=qnx go run mksyscall.go -openbsd -libc"
 	mktypes="GOARCH=$GOARCH go tool cgo -godefs"
 	;;
 *)
