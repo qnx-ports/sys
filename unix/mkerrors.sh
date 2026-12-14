@@ -738,7 +738,18 @@ echo
 echo "//go:build ${GOARCH} && ${GOOS}"
 echo
 go tool cgo -godefs -- "$@" _const.go >_error.out
-cat _error.out | grep -vf _error.grep | grep -vf _signal.grep
+if [[ "$GOOS" = "qnx" ]]; then
+	# QNX encodes ioctl commands with the _IOW() family of macros; their
+	# 32-bit unsigned values come out of godefs as negative signed
+	# constants, but the Ioctl* wrappers take req as uint. Rewrite the
+	# ioctl command families (TC*/TIOC*/SIOC*/FIO*/NPIO*) to their
+	# uint32 equivalents. Other negative constants (RUSAGE_CHILDREN,
+	# negative-valued Neutrino errors) are legitimately signed and stay.
+	cat _error.out | grep -vf _error.grep | grep -vf _signal.grep |
+		awk '{ if (match($0, /^[[:space:]]*(TC[GS]ETS?[WAF]?|TCSBRK|TCXONC|TCFLSH|TIOC[A-Z0-9_]+|SIOC[A-Z0-9_]+|FIO[A-Z0-9_]+|NPIO[A-Z_]+)[[:space:]]+=[[:space:]]+-0x[0-9a-f]+[[:space:]]*$/)) { n = $3; sub(/^-0x/, "", n); printf "%s = 0x%x\n", $1, 4294967296 - strtonum("0x" n) } else print }'
+else
+	cat _error.out | grep -vf _error.grep | grep -vf _signal.grep
+fi
 echo
 echo '// Errors'
 echo 'const ('
