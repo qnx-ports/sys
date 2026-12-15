@@ -226,7 +226,7 @@ qnx_amd64)
 	;;
 qnx_arm64)
 	mkasm="go run mkasm.go"
-	# ntoaarch64-gcc rejects -m64 (arm64 is 64-bit by definition)
+	# No -m64: arm64 is 64-bit by definition.
 	mkerrors="$mkerrors"
 	mksyscall="GOOS_TARGET=qnx go run mksyscall.go -openbsd -libc"
 	mktypes="GOARCH=$GOARCH go tool cgo -godefs"

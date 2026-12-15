@@ -25,12 +25,6 @@ fi
 
 if [[ "$GOOS" = "aix" ]]; then
 	export CC=${CC:-gcc}
-elif [[ "$GOOS" = "qnx" ]]; then
-	if [[ "$GOARCH" = "arm64" ]]; then
-		export CC=${CC:-ntoaarch64-gcc}
-	else
-		export CC=${CC:-ntox86_64-gcc}
-	fi
 else
 	export CC=${CC:-cc}
 fi
@@ -743,10 +737,14 @@ if [[ "$GOOS" = "qnx" ]]; then
 	# 32-bit unsigned values come out of godefs as negative signed
 	# constants, but the Ioctl* wrappers take req as uint. Rewrite the
 	# ioctl command families (TC*/TIOC*/SIOC*/FIO*/NPIO*) to their
-	# uint32 equivalents. Other negative constants (RUSAGE_CHILDREN,
+	# uint32 equivalents. MAP_DEVICE_FAILED and RLIM_INFINITY are 64-bit
+	# unsigned macros that some toolchains render signed; spell those
+	# fixed constants unsigned too so regeneration is byte-stable across
+	# compilers. Other negative constants (RUSAGE_CHILDREN,
 	# negative-valued Neutrino errors) are legitimately signed and stay.
 	cat _error.out | grep -vf _error.grep | grep -vf _signal.grep |
-		awk '{ if (match($0, /^[[:space:]]*(TC[GS]ETS?[WAF]?|TCSBRK|TCXONC|TCFLSH|TIOC[A-Z0-9_]+|SIOC[A-Z0-9_]+|FIO[A-Z0-9_]+|NPIO[A-Z_]+)[[:space:]]+=[[:space:]]+-0x[0-9a-f]+[[:space:]]*$/)) { n = $3; sub(/^-0x/, "", n); printf "%s = 0x%x\n", $1, 4294967296 - strtonum("0x" n) } else print }'
+		awk 'BEGIN { u64["MAP_DEVICE_FAILED"] = "0xffffffffffffffff"; u64["RLIM_INFINITY"] = "0xfffffffffffffffd" }
+			{ if (match($0, /^[[:space:]]*(TC[GS]ETS?[WAF]?|TCSBRK|TCXONC|TCFLSH|TIOC[A-Z0-9_]+|SIOC[A-Z0-9_]+|FIO[A-Z0-9_]+|NPIO[A-Z_]+)[[:space:]]+=[[:space:]]+-0x[0-9a-f]+[[:space:]]*$/)) { n = $3; sub(/^-0x/, "", n); printf "%s = 0x%x\n", $1, 4294967296 - strtonum("0x" n) } else if ($1 in u64 && $3 ~ /^-0x/) { printf "%s = %s\n", $1, u64[$1] } else print }'
 else
 	cat _error.out | grep -vf _error.grep | grep -vf _signal.grep
 fi
@@ -865,9 +863,13 @@ main(void)
 ) >_errors.c
 
 if [[ "$GOOS" = "qnx" ]]; then
-	# We can't cross-compile the QNX source for Linux to get error
-	# codes and we can't run the compiler self-hosted, so we need to
-	# pull the error strings from the source code without a compile
+	# NOTE: parse header comments rather than strerror/strsignal output:
+	# these tables must match src/syscall/zerrors_qnx_*.go, which is
+	# header-derived because the runtime formats errors without libc.
+	# libc text also drifts (aliases, rewording, localization). QNX's
+	# negative pseudo codes (ENOERROR, EKCALLRESTART) stay out because
+	# syscall.Errno is unsigned. $QNX_TARGET is empty on a QNX host, so
+	# these paths are the running system's headers.
 	echo ""
 	echo "// Error table";
 	echo "var errorList = [...]struct {";
@@ -900,3 +902,5 @@ if [[ "$GOOS" = "qnx" ]]; then
 else
 	$CC $ccflags -o _errors _errors.c && $GORUN ./_errors && rm -f _errors.c _errors _const.go _error.grep _signal.grep _error.out
 fi
+
+
