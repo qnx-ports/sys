@@ -50,6 +50,33 @@ var (
 	// libsocket.so.4 rather than libc.so.6 (filled in main for
 	// GOOS_TARGET=qnx); their generated trampolines import from there.
 	qnxLibsocketFn = map[string]bool{}
+
+	// qnxNoRestart holds the libc functions whose EINTR return the
+	// caller must see instead of having the wrapper silently retry:
+	// connect reports an in-progress connection, closedir and dup2
+	// release or reassign state a retry would corrupt, pathconf and
+	// fpathconf signal failure with -1 and no errno, and wait4 plus
+	// the timed waits (poll, ppoll, select, pselect, nanosleep) are
+	// documented to report interruption with EINTR. Rename, Renameat,
+	// and Link commit a non-idempotent name-server operation: if the
+	// RPC commits but the reply is lost to the signal, a retry
+	// re-reports the completed operation as ENOENT/EEXIST.
+	qnxNoRestart = map[string]bool{
+		"closedir":  true,
+		"connect":   true,
+		"dup2":      true,
+		"fpathconf": true,
+		"link":      true,
+		"nanosleep": true,
+		"pathconf":  true,
+		"poll":      true,
+		"ppoll":     true,
+		"pselect":   true,
+		"rename":    true,
+		"renameat":  true,
+		"select":    true,
+		"wait4":     true,
+	}
 )
 
 var (
@@ -379,26 +406,47 @@ func main() {
 					body += fmt.Sprintf("\t%s = %s(%s)\n", p.Name, p.Type, reg)
 				}
 			}
+			inner := ""
 			if ret[0] == "_" && ret[1] == "_" && ret[2] == "_" {
-				text += fmt.Sprintf("\t%s\n", call)
+				inner = fmt.Sprintf("\t%s\n", call)
 			} else {
 				if errvar == "" && goos == "linux" {
 					// raw syscall without error on Linux, see golang.org/issue/22924
-					text += fmt.Sprintf("\t%s, %s := %s\n", ret[0], ret[1], call)
+					inner = fmt.Sprintf("\t%s, %s := %s\n", ret[0], ret[1], call)
 				} else {
-					text += fmt.Sprintf("\t%s, %s, %s := %s\n", ret[0], ret[1], ret[2], call)
+					inner = fmt.Sprintf("\t%s, %s, %s := %s\n", ret[0], ret[1], ret[2], call)
 				}
 			}
-			text += body
+			inner += body
 
-			if *plan9 && ret[2] == "e1" {
+			switch {
+			case *plan9 && ret[2] == "e1":
+				text += inner
 				text += "\tif int32(r0) == -1 {\n"
 				text += "\t\terr = e1\n"
 				text += "\t}\n"
-			} else if doErrno {
+			case doErrno && goos == "qnx" && ret[2] == "e1" && !qnxNoRestart[libcFn]:
+				// QNX libc has no SA_RESTART: a signal delivered
+				// mid-call turns the kernel or resource-manager
+				// message into an EINTR return instead of restarting
+				// it. Retry here so callers get the blocking behavior
+				// they assume from every other supported platform.
+				text += "\tfor {\n"
+				text += "\t" + strings.ReplaceAll(strings.TrimSuffix(inner, "\n"), "\n", "\n\t") + "\n"
+				text += "\t\tif e1 != EINTR {\n"
+				text += "\t\t\tif e1 != 0 {\n"
+				text += "\t\t\t\terr = errnoErr(e1)\n"
+				text += "\t\t\t}\n"
+				text += "\t\t\tbreak\n"
+				text += "\t\t}\n"
+				text += "\t}\n"
+			case doErrno:
+				text += inner
 				text += "\tif e1 != 0 {\n"
 				text += "\t\terr = errnoErr(e1)\n"
 				text += "\t}\n"
+			default:
+				text += inner
 			}
 			text += "\treturn\n"
 			text += "}\n\n"

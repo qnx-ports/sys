@@ -368,9 +368,12 @@ func Fstatat(dirfd int, path string, stat *Stat_t, flags int) (err error) {
 // Hand-written exported wrappers over the generated lowercase calls keep
 // zsyscall regeneration clean and make the restarts transparent to every
 // caller. Fd-based calls (read, write, pread, pwrite, poll) are
-// deliberately not wrapped here: poll.FD owns their restarts.
+// deliberately not wrapped here: poll.FD owns their restarts. The
+// generator (mksyscall.go, qnxNoRestart) now emits the same restart in
+// every generated wrapper except the exclusions listed there, so the
+// loops below are redundant safeguards kept for explicitness.
 //
-// Rename and Link are deliberately not restarted: their effects are
+// Rename, Renameat, and Link are deliberately not restarted: their effects are
 // non-idempotent at the name server. If the RPC commits but the reply is
 // lost to the signal, libc still reports EINTR, and a retry would report
 // the completed operation to the caller as ENOENT/EEXIST (for rename, an
